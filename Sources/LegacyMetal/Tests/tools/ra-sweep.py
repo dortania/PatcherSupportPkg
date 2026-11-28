@@ -51,7 +51,9 @@ def start():
     logpath = f'{out}/log-{run}.txt'; logf = open(logpath, 'w')
     subprocess.run([CW, 'start', f'{out}/mark-{run}'])
     env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home)
-    proc = subprocess.Popen([APP, '--config', cfg, '-L', X + '/2048_libretro.dylib', '-v'], stdout=logf, stderr=subprocess.STDOUT, env=env)
+    proc = subprocess.Popen([APP, '--config', cfg, '-L', X + '/2048_libretro.dylib', '-v'], stdout=subprocess.DEVNULL, stderr=logf, env=env)
+    # -v writes each line to stderr and again to stdout, block-buffered when it's a file: merged, the late stdout copies landed
+    # among later presets' lines and gave them earlier presets' errors. stderr alone holds everything (MoltenVK's lines too)
     t0 = time.time()
     while time.time() - t0 < 60 and proc.poll() is None:
         if 'swapchain' in open(logpath, errors='replace').read() or a.driver != 'vulkan' and time.time() - t0 > 8: break
