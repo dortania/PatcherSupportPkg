@@ -3,9 +3,9 @@
 //
 //   DYLD_LIBRARY_PATH=<dir with patched libAMDIL902.dylib> DYLD_INSERT_LIBRARIES=localcc.dylib <metal app>
 //
-// Backend requests are the MTLCompilerService messages that carry "pluginPath"; they are answered with the same
-// reply dictionary the service builds ({"error": status, "reply": data, "errorMessage": text}). Every other message
-// still goes to the service. LOCALCC_LOG=1 prints one line per local compile; LOCALCC_PLUGIN=<path> loads that
+// Backend requests are the MTLCompilerService messages that carry "pluginPath", sent with a synchronous reply or with a
+// reply handler (compiles with completion handlers, MoltenVK's); they are answered with the same reply dictionary the
+// service builds ({"error": status, "reply": data, "errorMessage": text}). Every other message still goes to the service. LOCALCC_LOG=1 prints one line per local compile; LOCALCC_PLUGIN=<path> loads that
 // compiler plugin instead of the one the driver names; LOCALCC_DUMP=<dir> writes every reply (the compiled binaries) there.
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -103,7 +103,17 @@ static xpc_object_t localSendSync(xpc_connection_t conn, xpc_object_t msg) {
         if (xpc_object_t reply = compileLocally(msg)) return reply;
     return xpc_connection_send_message_with_reply_sync(conn, msg);
 }
+// Compiles with completion handlers (MoltenVK's) send their requests asynchronously
+static void localSendAsync(xpc_connection_t conn, xpc_object_t msg, dispatch_queue_t queue, xpc_handler_t handler) {
+    if (xpc_get_type(msg) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_string(msg, "pluginPath"))
+        if (xpc_object_t reply = compileLocally(msg)) {
+            dispatch_async(queue ? queue : dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ handler(reply); });
+            return;
+        }
+    xpc_connection_send_message_with_reply(conn, msg, queue, handler);
+}
 
 __attribute__((used)) static struct { const void *replacement, *replacee; } interposers[] __attribute__((section("__DATA,__interpose"))) = {
     {(const void *)localSendSync, (const void *)xpc_connection_send_message_with_reply_sync},
+    {(const void *)localSendAsync, (const void *)xpc_connection_send_message_with_reply},
 };

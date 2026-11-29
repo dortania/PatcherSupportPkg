@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
         __block NSError *buildError = nil;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         NSDate *start = [NSDate date];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{  // synchronous: the asynchronous call bypasses localcc
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{  // the build on a queue of its own, so that it gets a time limit
             NSError *e = nil;
             ps = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
             buildError = e;
