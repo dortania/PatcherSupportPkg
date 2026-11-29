@@ -4371,7 +4371,35 @@ static unsigned selectPrivateArrayIndices(LLVMModuleRef module) {
 // For a load through select(c, &in[i], &in[j]) the back end loops over the distinct surfaces in the SIMD group, and
 // that loop takes flag register f0.1 without saving it, so an enclosing else-branch's condition kept there flipped
 // (i23). A select of two GEPs of the same pointer becomes one GEP with the differing indices selected: the same
-// address, no surface loop. Device and constant pointers only (private ones: splitPrivatePointerSelects).
+// address, no surface loop. Device and constant pointers only (private ones: splitPrivatePointerSelects). Where the two
+// differ in a struct field, which no index can pick, and only loads use the select, each load becomes a select of the
+// loads of both fields: in a uniform block an argument buffer points to (Ivy Bridge's hidden buffer), RetroArch's
+// pixel_transparency failed to compile in iCBE with the select of field addresses (i90). Ivy Bridge only for now.
+static bool onlyConstantIndices(const std::vector<LLVMValueRef> &indices) {
+    for (LLVMValueRef index : indices)
+        if (!LLVMIsAConstantInt(index)) return false;
+    return !indices.empty();
+}
+static unsigned loadBothFields(LLVMBuilderRef b, LLVMValueRef sel) {  // both lie in the object the pointer points to
+    std::vector<LLVMValueRef> loads;
+    for (LLVMUseRef u = LLVMGetFirstUse(sel); u; u = LLVMGetNextUse(u)) {
+        LLVMValueRef user = LLVMGetUser(u);
+        if (!LLVMIsALoadInst(user) || LLVMGetVolatile(user)) return 0;
+        loads.push_back(user);
+    }
+    if (loads.empty()) return 0;
+    LLVMValueRef condition = LLVMGetOperand(sel, 0), first = LLVMGetOperand(sel, 1), second = LLVMGetOperand(sel, 2);
+    for (LLVMValueRef load : loads) {
+        LLVMPositionBuilderBefore(b, load);
+        LLVMValueRef fromFirst = LLVMBuildLoad(b, first, ""), fromSecond = LLVMBuildLoad(b, second, "");
+        LLVMSetAlignment(fromFirst, LLVMGetAlignment(load));
+        LLVMSetAlignment(fromSecond, LLVMGetAlignment(load));
+        LLVMReplaceAllUsesWith(load, LLVMBuildSelect(b, condition, fromFirst, fromSecond, ""));
+        LLVMInstructionEraseFromParent(load);
+    }
+    LLVMInstructionEraseFromParent(sel);
+    return 1;
+}
 static unsigned selectBufferIndices(LLVMModuleRef module) {
     if (disabled("INTEL_BUFFER_SELECT_FIX")) return 0;
     enum { kArrayKind = 11, kStructKind = 10, kPointerKind = 12, kVectorKind = 13 };
@@ -4412,7 +4440,12 @@ static unsigned selectBufferIndices(LLVMModuleRef module) {
             } else if (kind == kPointerKind || kind == kArrayKind || kind == kVectorKind) t = LLVMGetElementType(t);
             else usable = false;
         }
-        if (!usable || !t) continue;
+        if (!usable || !t) {
+            if (!ivyBridgePlugin || !onlyConstantIndices(a) || !onlyConstantIndices(b2)) continue;
+            if (!b) b = LLVMCreateBuilderInContext(LLVMGetModuleContext(module));
+            fixed += loadBothFields(b, sel);
+            continue;
+        }
         if (!b) b = LLVMCreateBuilderInContext(LLVMGetModuleContext(module));
         LLVMPositionBuilderBefore(b, sel);
         std::vector<LLVMValueRef> indices(a.size());
@@ -6049,7 +6082,7 @@ static const ModuleFix kModuleFixes[] = {
     {volatilizePunnedAccesses, "%u access(es) to a buffer viewed as different types made volatile"},
     {expandConstantCopies, "%u constant-length copie(s) done as 32-bit loads and stores"},  // after volatilizePunnedAccesses (see there)
     {flattenBranchChains, "%u short branch(es) folded into selects"},
-    {selectBufferIndices, "%u select(s) of pointers into one buffer turned into a selected index"},  // after flattenBranchChains, whose selects can pick pointers
+    {selectBufferIndices, "%u select(s) of pointers into one buffer turned into a selected index or loads of both fields"},  // after flattenBranchChains, whose selects can pick pointers
     {volatileStaleReloads, "%u load(s) after a store through a pointer that may alias made volatile"},  // after the rewrites that add loads and stores
     {structurizeNestedEscapes, "%u function(s) with nested early exits structurized", kIvyBridgeOnly},  // after the rewrites that change the control flow
     {bitTestCompares, "%u compare(s) of a 0/1 value with 1 in a vertex/fragment module done as a compare with 0"},
