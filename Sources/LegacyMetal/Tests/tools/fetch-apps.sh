@@ -5,10 +5,11 @@
 #   electron [first last]   the latest stable patch of each Electron major (default the last 18 majors): one Chromium and
 #                           ANGLE version each, as bundled by Electron apps, which lag Chrome by up to a couple of years
 #   chrome [first last step]  Chrome for Testing builds, one per milestone (default every 4th of the last 40)
-#   vscode firefox firefox-esr blender godot obsidian discord slack signal anki ppsspp retroarch retroarch-extras   single apps (latest
-#                           release), chosen for the different ways they reach Metal: Chromium/ANGLE in Electron apps,
-#                           Qt WebEngine (Anki), Firefox's own ANGLE and wgpu, native Metal renderers (Blender, Godot),
-#                           MoltenVK as a bundled library of its own version (PPSSPP, RetroArch's Vulkan driver)
+#   vscode firefox firefox-esr blender godot obsidian discord slack signal anki ppsspp retroarch retroarch-extras duckstation pcsx2
+#                           single apps (latest release), chosen for the different ways they reach Metal: Chromium/ANGLE
+#                           in Electron apps, Qt WebEngine (Anki), Firefox's own ANGLE and wgpu, native Metal renderers (Blender, Godot),
+#                           MoltenVK as a bundled library of its own version (PPSSPP, RetroArch's Vulkan driver, DuckStation),
+#                           an app's own prebuilt metallib (PCSX2's Metal renderer)
 # Needs curl, ditto and hdiutil (macOS); Python 3 for the release indexes. Intel builds (x64), or universal where only that exists.
 set -u
 T=$(cd "$(dirname "$0")/.." && pwd)
@@ -101,6 +102,12 @@ single() {
         retroarch) app="RetroArch.app"
             url=$(curl -fsSL -A "$ua" https://buildbot.libretro.com/stable/ | grep -o '/stable/[0-9.]*/' | sort -t/ -k3 -V | tail -1)
             [ -n "$url" ] && get "https://buildbot.libretro.com${url}apple/osx/universal/RetroArch_Metal.dmg" .dl/a.dmg && dmg_app .dl/a.dmg RetroArch "$app" ;;
+        duckstation) app="DuckStation.app"  # universal; its rolling "latest" release
+            url=$(github_asset stenzek/duckstation '^duckstation-mac-release\.zip$') && [ -n "$url" ] && get "$url" .dl/a.zip && unzip_app .dl/a.zip DuckStation "$app" ;;
+        pcsx2) app="PCSX2.app"  # a .tar.xz holding PCSX2-v<version>.app
+            url=$(github_asset PCSX2/pcsx2 'macos-Qt\.tar\.xz$') && [ -n "$url" ] && get "$url" .dl/a.txz && {
+                x=.dl/x.$$; rm -rf "$x"; mkdir -p "$x"; tar -xf .dl/a.txz -C "$x" && src=$(find "$x" -maxdepth 2 -name 'PCSX2*.app' -type d | head -1) &&
+                    [ -n "$src" ] && rm -rf "$app" && mv "$src" "$app"; rm -rf "$x" .dl/a.txz; } ;;
         retroarch-extras) app="retroarch-extras"  # for tools/ra-sweep.py: the slang shader pack and the content-less 2048 core
             mkdir -p "$app" && get https://buildbot.libretro.com/assets/frontend/shaders_slang.zip .dl/s.zip && rm -rf "$app/shaders_slang" &&
                 unzip -q .dl/s.zip -d "$app/shaders_slang" && rm -f .dl/s.zip &&
@@ -114,7 +121,7 @@ single() {
 [ $# -gt 0 ] || set -- all
 while [ $# -gt 0 ]; do
     case $1 in
-        all) electron; chrome; for a in vscode firefox firefox-esr blender godot obsidian discord slack signal anki ppsspp retroarch; do single $a; done; shift ;;
+        all) electron; chrome; for a in vscode firefox firefox-esr blender godot obsidian discord slack signal anki ppsspp retroarch duckstation pcsx2; do single $a; done; shift ;;
         electron) a=${2:-}; b=${3:-}; [[ $a =~ ^[0-9]+$ ]] && [[ $b =~ ^[0-9]+$ ]] && shift 2 || { a=; b=; }; electron "$a" "$b"; shift ;;
         chrome) a=${2:-}; b=${3:-}; c=${4:-}; if [[ $a =~ ^[0-9]+$ ]] && [[ $b =~ ^[0-9]+$ ]]; then shift 2; [[ $c =~ ^[0-9]+$ ]] && shift || c=; else a=; b=; c=; fi
             chrome "$a" "$b" "$c"; shift ;;

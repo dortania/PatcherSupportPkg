@@ -13,6 +13,9 @@
 # through MoltenVK, whose SPIRV-Cross writes the MSL), Blender (its own Metal back end), Firefox (apps-page.html), and
 # PPSSPP's and RetroArch's menus on their Vulkan back ends (each bundles its own MoltenVK; RetroArch's XMB draws a shader
 # ribbon). PPSSPP, like Firefox, is hardened without allow-dyld-environment-variables, so it runs with the installed shim.
+# DuckStation and PCSX2 draw their Big Picture UI (no game or BIOS needed) with their GPU renderers: DuckStation on Vulkan
+# through its MoltenVK (a GLSL background compiled at run time), PCSX2 on Metal from the metallib it ships (built by a newer
+# Xcode, so its AIR is downgraded). PCSX2 is hardened without allow-dyld-environment-variables: the installed shim again.
 # Firefox is hardened without allow-dyld-environment-variables: it ignores DYLD_INSERT_LIBRARIES, so it runs with the
 # installed shim (its compiler service still gets this build's compiler libraries).
 # Those also FAIL if they quit before [seconds].
@@ -56,7 +59,7 @@ for dir in "${dirs[@]}"; do
         [[ $app == *.app ]] || continue; [ "$app" = "$dir" ] && [[ $dir != *.app ]] && continue
         [ -d "$app" ] || continue
         id=$(defaults read "$app/Contents/Info.plist" CFBundleIdentifier 2>/dev/null)
-        native=; case "$id" in org.godotengine.godot|org.blenderfoundation.blender|org.mozilla.firefox|com.apple.Chess|org.ppsspp.ppsspp|com.libretro.dist.RetroArch) native=1 ;; esac
+        native=; case "$id" in org.godotengine.godot|org.blenderfoundation.blender|org.mozilla.firefox|com.apple.Chess|org.ppsspp.ppsspp|com.libretro.dist.RetroArch|com.github.stenzek.duckstation|net.pcsx2.pcsx2) native=1 ;; esac
         fw=$(ls -d "$app"/Contents/Frameworks/*" Framework.framework" 2>/dev/null | head -1)
         [ -n "$native$fw" ] || [ -f "$app/Contents/Frameworks/libGLESv2.dylib" ] || continue  # neither Chromium-based nor known
         name=$(basename "$app" .app)
@@ -92,6 +95,14 @@ for dir in "${dirs[@]}"; do
             com.libretro.dist.RetroArch)  # the XMB menu with its shader ribbon, on the Vulkan driver
                 mkdir -p "$prof"; printf 'video_driver = "vulkan"\nmenu_driver = "xmb"\nmenu_shader_pipeline = "2"\nvideo_fullscreen = "false"\naudio_driver = "null"\n' > "$prof/retroarch.cfg"
                 extra=(HOME="$prof"); args=(--config "$prof/retroarch.cfg" --menu) ;;
+            com.github.stenzek.duckstation)  # Big Picture on Vulkan; settings in the throwaway home, first-run wizard done
+                mkdir -p "$prof/Library/Application Support/DuckStation"
+                printf '[Main]\nSetupWizardIncomplete = false\nStartFullscreen = false\n\n[GPU]\nRenderer = Vulkan\n' > "$prof/Library/Application Support/DuckStation/settings.ini"
+                extra=(HOME="$prof" CFFIXED_USER_HOME="$prof"); args=(-bigpicture -nofullscreen) ;;
+            net.pcsx2.pcsx2)  # Big Picture on Metal (renderer 17); without SettingsVersion it asks to reset its settings instead
+                mkdir -p "$prof/Library/Application Support/PCSX2/inis"
+                printf '[UI]\nSettingsVersion = 1\nSetupWizardIncomplete = false\nStartFullscreen = false\n\n[EmuCore/GS]\nRenderer = 17\n' > "$prof/Library/Application Support/PCSX2/inis/PCSX2.ini"
+                extra=(HOME="$prof" CFFIXED_USER_HOME="$prof"); args=(-bigpicture -nofullscreen) ;;
             org.mozilla.firefox)  # console.log to stdout, so that the page's result reaches the log
                 # Firefox 160's GPU-process sandbox allows reading its own bundle only on the volume it was started from
                 # as the kernel resolves it: run from another volume than the boot one (a repo on a second macOS
