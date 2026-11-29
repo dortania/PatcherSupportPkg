@@ -19,7 +19,7 @@ for src in [a-z][0-9]*.m; do
     clang -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -O1 -Wall -Wno-unguarded-availability-new \
         -framework Foundation -framework Metal $extra -o "build/$name" "$src"
 done
-[ -f tools/localcc.dylib ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib  # c04 and verify.sh
+[ tools/localcc.dylib -nt tools/localcc.cpp ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib  # c04 and verify.sh
 [ -f tools/angle-caller/libANGLE-shared.dylib ] || clang -fobjc-arc -dynamiclib -framework Foundation -framework Metal \
     tools/angle-caller/anglecaller.m -o tools/angle-caller/libANGLE-shared.dylib  # s63 with S63_METALLIB
 cp -R data build/

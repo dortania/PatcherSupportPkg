@@ -60,8 +60,8 @@ B=$(cd .. && pwd)/build
 [ -f "$B/AMDTextureAtomics.dylib" ] || { echo "run ../build.sh first" >&2; exit 2; }
 # (re)build the tests when any one is missing: a test added since the last build would otherwise count as crashed
 for src in [a-z][0-9]*.m; do [ -x "build/${src%.m}" ] || { ./build.sh > /dev/null; break; }; done
-[ -f tools/localcc.dylib ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib
-[ -f tools/bronzeload.dylib ] || clang -fobjc-arc -dynamiclib tools/bronzeload.m -framework Foundation -framework Metal \
+[ tools/localcc.dylib -nt tools/localcc.cpp ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib
+[ tools/bronzeload.dylib -nt tools/bronzeload.m ] || clang -fobjc-arc -dynamiclib tools/bronzeload.m -framework Foundation -framework Metal \
     -o tools/bronzeload.dylib
 # The shim sets MTL_USE_AIRNT_BA=0 (s18's fix) in the processes it loads into, and children inherit it.
 unset MTL_USE_AIRNT_BA

@@ -11,7 +11,7 @@ set -u
 cd "$(dirname "$0")"
 B=$(cd .. && pwd)/build UB=$(cd ../../.. && pwd)/Universal-Binaries/11.7.10/System/Library/Extensions
 [ -f "$B/MetalOldCompat.dylib" ] || { echo "run ../build.sh first" >&2; exit 2; }
-[ -f tools/localcc.dylib ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib
+[ tools/localcc.dylib -nt tools/localcc.cpp ] || clang++ -std=c++17 -fblocks -dynamiclib tools/localcc.cpp -o tools/localcc.dylib
 clang -fobjc-arc -framework Metal -framework Foundation tools/ivbcompile.m -o build/ivbcompile
 W=$(mktemp -d); F=AppleIntelHD4000GraphicsMTLDriver; mkdir "$W/stock" "$W/$F" "$W/src"
 for d in stock $F; do

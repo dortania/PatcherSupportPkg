@@ -107,7 +107,10 @@ static xpc_object_t localSendSync(xpc_connection_t conn, xpc_object_t msg) {
 static void localSendAsync(xpc_connection_t conn, xpc_object_t msg, dispatch_queue_t queue, xpc_handler_t handler) {
     if (xpc_get_type(msg) == XPC_TYPE_DICTIONARY && xpc_dictionary_get_string(msg, "pluginPath"))
         if (xpc_object_t reply = compileLocally(msg)) {
-            dispatch_async(queue ? queue : dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ handler(reply); });
+            dispatch_async(queue ? queue : dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                handler(reply);
+                xpc_release(reply);  // compileLocally's; the handler doesn't own the reply
+            });
             return;
         }
     xpc_connection_send_message_with_reply(conn, msg, queue, handler);

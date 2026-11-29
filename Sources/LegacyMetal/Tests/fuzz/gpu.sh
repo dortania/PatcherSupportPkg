@@ -25,8 +25,8 @@ run=("$H/build/fuzzrun" "$@")
 if [ -n "${BUILD:-}" ]; then
     B=$(cd "$H/../.." && pwd)/build T=$(cd "$H/.." && pwd)
     [ -f "$B/IntelTextureAtomics.dylib" ] || { echo "BUILD=1: run ../../build.sh first" >&2; exit 2; }
-    [ -f "$T/tools/localcc.dylib" ] || clang++ -std=c++17 -fblocks -dynamiclib "$T/tools/localcc.cpp" -o "$T/tools/localcc.dylib"
-    [ -f "$T/tools/bronzeload.dylib" ] || clang -fobjc-arc -dynamiclib "$T/tools/bronzeload.m" -framework Foundation \
+    [ "$T/tools/localcc.dylib" -nt "$T/tools/localcc.cpp" ] || clang++ -std=c++17 -fblocks -dynamiclib "$T/tools/localcc.cpp" -o "$T/tools/localcc.dylib"
+    [ "$T/tools/bronzeload.dylib" -nt "$T/tools/bronzeload.m" ] || clang -fobjc-arc -dynamiclib "$T/tools/bronzeload.m" -framework Foundation \
         -framework Metal -o "$T/tools/bronzeload.dylib"
     # The compiler files by their leaf names in a folder of their own (build/ also holds a Metal, which must not load).
     L=$H/build/libs; mkdir -p "$L"
