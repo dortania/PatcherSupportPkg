@@ -4820,8 +4820,10 @@ static unsigned volatilizePunnedAccesses(LLVMModuleRef module) {
 // ---- stale reloads -------------------------------------------------------------------------------------------------
 // The back end gives a load the value of an earlier access to the same address when a store through a pointer that may
 // alias it comes between them: "x = *p; *q = 7; return *p" returns x when q points at p, and so does
-// "(*p)++; (*q)++; return *p" (i87). Its own loop unrolling runs after these rewrites, so the accesses are followed
-// along every path, around loops too, and such a load is made volatile, which the back end reads from memory.
+// "(*p)++; (*q)++; return *p" (i87). A store to the address itself in between doesn't always stop it: a loop
+// swapping *p and *q, unrolled, gave its second pass the first pass's *p. Its own loop unrolling runs after these
+// rewrites, so the accesses are followed along every path, around loops too, and such a load is made volatile, which
+// the back end reads from memory.
 // Pointers into two different buffer arguments of an entry point don't alias (Metal's front end assumes so already).
 
 static LLVMValueRef withoutBitcasts(LLVMValueRef pointer) {
@@ -4863,7 +4865,9 @@ static bool mayAlias(const AliasScope &scope, LLVMValueRef a, LLVMValueRef b) {
 
 struct TrackedAddress {
     LLVMValueRef pointer;
-    bool storedThroughAnotherSince;  // since the last access to it, on some path
+    // Since the last load of it, on some path. A store to the address itself doesn't clear it: after "a = *p; *q = b;
+    // *p = c;" the back end can still give the next load of p the value a (a loop swapping *p and *q, unrolled).
+    bool storedThroughAnotherSinceLoad;
 };
 using AccessState = std::vector<TrackedAddress>;
 
@@ -4872,14 +4876,19 @@ static TrackedAddress *trackedAt(AccessState &state, LLVMValueRef pointer) {
         if (sameAddress(tracked.pointer, pointer)) return &tracked;
     return nullptr;
 }
-static void noteAccess(AccessState &state, LLVMValueRef pointer) {
-    if (TrackedAddress *tracked = trackedAt(state, pointer)) tracked->storedThroughAnotherSince = false;
-    else state.push_back({pointer, false});
+static TrackedAddress &track(AccessState &state, LLVMValueRef pointer) {
+    if (TrackedAddress *tracked = trackedAt(state, pointer)) return *tracked;
+    state.push_back({pointer, false});
+    return state.back();
+}
+static void noteLoad(AccessState &state, LLVMValueRef pointer) {
+    track(state, pointer).storedThroughAnotherSinceLoad = false;
 }
 static void noteStore(const AliasScope &scope, AccessState &state, LLVMValueRef pointer) {
     for (TrackedAddress &tracked : state)
-        if (!sameAddress(tracked.pointer, pointer) && mayAlias(scope, tracked.pointer, pointer)) tracked.storedThroughAnotherSince = true;
-    noteAccess(state, pointer);
+        if (!sameAddress(tracked.pointer, pointer) && mayAlias(scope, tracked.pointer, pointer))
+            tracked.storedThroughAnotherSinceLoad = true;
+    track(state, pointer);
 }
 static bool mergeInto(AccessState &into, const AccessState &from) {  // true when `into` changed
     bool changed = false;
@@ -4888,8 +4897,8 @@ static bool mergeInto(AccessState &into, const AccessState &from) {  // true whe
         if (!tracked) {
             into.push_back(incoming);
             changed = true;
-        } else if (incoming.storedThroughAnotherSince && !tracked->storedThroughAnotherSince) {
-            tracked->storedThroughAnotherSince = true;
+        } else if (incoming.storedThroughAnotherSinceLoad && !tracked->storedThroughAnotherSinceLoad) {
+            tracked->storedThroughAnotherSinceLoad = true;
             changed = true;
         }
     }
@@ -4916,7 +4925,7 @@ static bool aliasesWrittenMemory(const AliasScope &scope, LLVMValueRef pointer) 
 }
 static void noteCallWriting(const AliasScope &scope, AccessState &state) {  // only memory the function itself writes changes
     for (TrackedAddress &tracked : state)
-        if (aliasesWrittenMemory(scope, tracked.pointer)) tracked.storedThroughAnotherSince = true;
+        if (aliasesWrittenMemory(scope, tracked.pointer)) tracked.storedThroughAnotherSinceLoad = true;
 }
 // Runs a block's device / threadgroup loads and stores over `state`; with `mark`, makes the stale-prone loads volatile.
 static unsigned followBlock(const AliasScope &scope, LLVMBasicBlockRef bb, AccessState &state, bool mark) {
@@ -4929,11 +4938,11 @@ static unsigned followBlock(const AliasScope &scope, LLVMBasicBlockRef bb, Acces
         } else if (LLVMIsALoadInst(inst) && sharedPointer(LLVMGetOperand(inst, 0))) {
             LLVMValueRef pointer = LLVMGetOperand(inst, 0);
             TrackedAddress *tracked = trackedAt(state, pointer);
-            if (mark && tracked && tracked->storedThroughAnotherSince && !LLVMGetVolatile(inst)) {
+            if (mark && tracked && tracked->storedThroughAnotherSinceLoad && !LLVMGetVolatile(inst)) {
                 LLVMSetVolatile(inst, 1);
                 marked++;
             }
-            noteAccess(state, pointer);
+            noteLoad(state, pointer);
         }
     }
     return marked;
