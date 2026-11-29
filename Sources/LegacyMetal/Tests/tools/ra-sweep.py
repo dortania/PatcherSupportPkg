@@ -5,12 +5,15 @@
 # GET_STATUS crashes RetroArch with a content-less core, so VERSION is the readiness probe) on the installed stack and
 # records per preset: ok (applied, still alive, output not blank), error (RetroArch or MoltenVK logged an error and kept
 # its old shader), timeout (no "Applying shader" within --timeout s), blank (the window's picture is ~all black), died
-# (RetroArch quit; a crash report is named), devlost (MoltenVK / Metal lost the device). RetroArch restarts after a death
+# (RetroArch quit; a crash report is named), devlost (MoltenVK / Metal lost the device), noshot (applied and alive, but no
+# screenshot could be taken or read, so the blank check didn't run). RetroArch restarts after a death
 # or device loss; the shot waits until RetroArch's main loop answers again (it builds the preset's pipelines there after
 # logging "Applying shader"); RetroArch's on-screen messages are off (a notification over a black picture passed the blank check). Results: DIR/results.tsv (index, status, seconds, preset, detail), the log per RetroArch run, small
 # screenshots of non-ok presets. Throwaway HOME; the app's Metal shader cache is cleared at the start.
 import argparse, faulthandler, glob, os, re, shutil, signal, socket, subprocess, sys, time
 faulthandler.register(signal.SIGUSR1, all_threads=True)  # kill -USR1 <pid>: where a stalled sweep is
+try: from PIL import Image, ImageStat  # the blank check
+except ImportError: sys.exit(f'ra-sweep: the blank check needs Pillow: {sys.executable} -m pip install --user Pillow')
 T = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # Tests
 APP = T + '/apps/RetroArch.app/Contents/MacOS/RetroArch'
 X = T + '/apps/retroarch-extras'
@@ -86,7 +89,6 @@ def shot(name):
     try: subprocess.run(['screencapture', '-x', '-o', '-l', wid, path], timeout=20)  # a permission prompt can block it
     except subprocess.TimeoutExpired: return None
     try:
-        from PIL import Image, ImageStat
         im = Image.open(path).convert('L'); w, h = im.size
         im = im.crop((0, int(h * 0.04), w, h)).resize((160, 160))  # without the title bar
         st = ImageStat.Stat(im); return st.mean[0], st.stddev[0], path
@@ -138,8 +140,9 @@ for i, p in enumerate(presets, a.start):
             s = shot(f'{i:04d}')
             if s and s[0] < 2.0 and s[1] < 2.0:  # maybe the video reinit after a shader change: look again
                 time.sleep(3); s = shot(f'{i:04d}') if proc.poll() is None else s
-            if s and s[0] < 2.0 and s[1] < 2.0: status, detail = 'blank', f'mean {s[0]:.1f} sd {s[1]:.1f} {s[2]}'
-            elif s and not a.keep_shots: os.remove(s[2])
+            if not s: status = 'noshot'  # not 'ok': nothing checked the picture
+            elif s[0] < 2.0 and s[1] < 2.0: status, detail = 'blank', f'mean {s[0]:.1f} sd {s[1]:.1f} {s[2]}'
+            elif not a.keep_shots: os.remove(s[2])
     if status in ('died', 'devlost', 'timeout'):
         if status != 'died' and proc.poll() is None: shot(f'{i:04d}')
         stop(); time.sleep(1); c = crashes(); detail = (detail + ' ' + c).strip(); start()
