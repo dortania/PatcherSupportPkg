@@ -44,5 +44,9 @@ exports:
                    _LLVMCountStructElementTypes, _LLVMCreateTargetData, _LLVMDisposeTargetData, _LLVMGetDataLayoutStr, _LLVMOffsetOfElement, _LLVMGetUsedValue, _LLVMCreateEnumAttribute, _LLVMAddAttributeAtIndex,
                    _LLVMRemoveEnumAttributeAtIndex, _LLVMCreatePassManager, _LLVMAddAlwaysInlinerPass, _LLVMRunPassManager,
                    _LLVMDisposePassManager, _LLVMIsAFunction, _LLVMIsAConstantArray, _LLVMIsAConstantStruct, _LLVMIsAConstantVector,
-                   _LLVMIsAConstantExpr, _LLVMGetConstOpcode, '__ZN4llvm10BasicBlock10insertIntoEPNS_8FunctionEPS0_' ]
+                   _LLVMIsAConstantExpr, _LLVMGetConstOpcode, '__ZN4llvm10BasicBlock10insertIntoEPNS_8FunctionEPS0_',
+                   _LLVMCreateFunctionPassManagerForModule, _LLVMInitializeFunctionPassManager, _LLVMRunFunctionPassManager,
+                   _LLVMFinalizeFunctionPassManager, '__ZN4llvm6legacy19FunctionPassManager3addEPNS_4PassE',
+                   '__ZN4llvm32createUnifyFunctionExitNodesPassEv', '__ZN4llvm21createLowerSwitchPassEv',
+                   '__ZN4llvm24createStructurizeCFGPassEb' ]
 ...

@@ -5005,6 +5005,52 @@ static unsigned flattenBranchChains(LLVMModuleRef module) {
     return rewrites;
 }
 
+// ---- blocks many branches reach (Ivy Bridge) -----------------------------------------------------------------------
+// The Ivy Bridge plugin's IGIL emitter writes only nested IF/ELSE/ENDIF: a block that several branches reach (an early
+// return from deep in nested ifs, a value merged from many arms) becomes an IGIL subroutine called from each path, and so
+// does all the code after it. In RetroArch's cleanEdge (three inlined sliceDist calls, each returning from many arms) the
+// paths multiply: 4068 CALLs and 5560 registers, minutes of compiling, and a pixel shader whose first draw hangs the GPU
+// (the driver's IGAccelRenderCommandEncoder::writePSState reads past its data, i89). LLVM's StructurizeCFG (AMDGPU's, in
+// the plugin's libLLVM) first rewrites such a function into single-entry single-exit regions steered by flow
+// predicates, after merging its returns into one. Only for functions with many conditional branches and a block more
+// than two branches reach. Tunable: INTEL_STRUCTURIZE_MIN (conditional branches before it runs, default 8).
+
+extern "C" void *createUnifyFunctionExitNodesPass() asm("__ZN4llvm32createUnifyFunctionExitNodesPassEv");
+extern "C" void *createLowerSwitchPass() asm("__ZN4llvm21createLowerSwitchPassEv");
+extern "C" void *createStructurizeCFGPass(bool skipUniformRegions) asm("__ZN4llvm24createStructurizeCFGPassEb");
+// legacy::FunctionPassManager::add(Pass *), which LLVMCreateFunctionPassManagerForModule's manager is
+extern "C" void functionPassManagerAdd(LLVMPassManagerRef passes, void *pass) asm("__ZN4llvm6legacy19FunctionPassManager3addEPNS_4PassE");
+
+static bool hasBlockReachedFromMany(LLVMValueRef f) {
+    for (const auto &[block, predecessors] : blockPredecessors(f))
+        if (predecessors.size() > 2) return true;
+    return false;
+}
+static LLVMPassManagerRef newStructurizingPasses(LLVMModuleRef module) {
+    LLVMPassManagerRef passes = LLVMCreateFunctionPassManagerForModule(module);
+    functionPassManagerAdd(passes, createUnifyFunctionExitNodesPass());  // StructurizeCFG leaves a function's top region as it is
+    functionPassManagerAdd(passes, createLowerSwitchPass());
+    functionPassManagerAdd(passes, createStructurizeCFGPass(false));
+    LLVMInitializeFunctionPassManager(passes);
+    return passes;
+}
+static unsigned structurizeBranchyFunctions(LLVMModuleRef module) {
+    if (disabled("INTEL_STRUCTURIZE_FIX")) return 0;
+    const char *setting = getenv("INTEL_STRUCTURIZE_MIN");
+    unsigned minimum = setting ? (unsigned)atoi(setting) : 8, structurized = 0;
+    LLVMPassManagerRef passes = nullptr;
+    for (LLVMValueRef f = LLVMGetFirstFunction(module); f; f = LLVMGetNextFunction(f)) {
+        if (!LLVMGetFirstBasicBlock(f) || flatten::conditionalBranches(f) < minimum || !hasBlockReachedFromMany(f)) continue;
+        if (!passes) passes = newStructurizingPasses(module);
+        structurized += LLVMRunFunctionPassManager(passes, f) != 0;
+    }
+    if (passes) {
+        LLVMFinalizeFunctionPassManager(passes);
+        LLVMDisposePassManager(passes);
+    }
+    return structurized;
+}
+
 // ---- halfword vectors viewed as bytes in vertex and fragment functions --------------------------------------------
 // as_type<uchar4>(ushort2) and as_type<char4>(short2) abort the compile of a vertex or fragment function in
 // IGILTargetLowering::ReplaceNodeResults (i62; compute functions are right). In such modules each of these bitcasts
@@ -5844,6 +5890,7 @@ static const ModuleFix kModuleFixes[] = {
     {flattenBranchChains, "%u short branch(es) folded into selects"},
     {selectBufferIndices, "%u select(s) of pointers into one buffer turned into a selected index"},  // after flattenBranchChains, whose selects can pick pointers
     {volatileStaleReloads, "%u load(s) after a store through a pointer that may alias made volatile"},  // after the rewrites that add loads and stores
+    {structurizeBranchyFunctions, "%u function(s) with blocks many branches reach structurized", kIvyBridgeOnly},  // after the rewrites that change the control flow
     {bitTestCompares, "%u compare(s) of a 0/1 value with 1 in a vertex/fragment module done as a compare with 0"},
     {expandRenderInt64, "%u 64-bit division(s) / variable shift(s) in a vertex/fragment function done on 32-bit halves"},
     {widenNarrowVectorCompares, "%u compare(s), select(s) and operation(s) on byte / halfword vectors in a vertex/fragment module done on 32-bit lanes"},
