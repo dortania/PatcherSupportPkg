@@ -2,8 +2,8 @@
 // times must compile in time and draw right. The Ivy Bridge plugin's IGIL emitter makes every block more than one branch
 // reaches a subroutine called from each path, and the paths of the inlined copies multiply: RetroArch's cleanEdge took
 // minutes to build and its first draw hung the GPU. Fix: IntelTextureAtomics INTEL_STRUCTURIZE_FIX (StructurizeCFG).
-// Checks: six inlined copies (I89_COPIES=n, up to 8) of a helper with eleven returns build in 60 s and draw what the CPU
-// computes, on a 16x16 target. Argument: GPU name.
+// Checks: eight inlined copies (I89_COPIES=n, up to 8; 16 escapes on one path, the fix's threshold) of a helper with
+// eleven returns build in 60 s and draw what the CPU computes, on a 16x16 target. Argument: GPU name.
 #import "repro.h"
 
 enum { Side = 16 };
@@ -76,8 +76,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     id<MTLDevice> dev = reproDevice(argc, argv, "Intel");
     if (!dev) return SKIP(bug, "no such GPU");
     const char *name = dev.name.UTF8String;
-    int copies = getenv("I89_COPIES") ? atoi(getenv("I89_COPIES")) : 6;
-    if (copies < 1 || copies > MaxCopies) copies = 6;
+    int copies = getenv("I89_COPIES") ? atoi(getenv("I89_COPIES")) : MaxCopies;
+    if (copies < 1 || copies > MaxCopies) copies = MaxCopies;
     NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n%s\n"
         "struct VOut { float4 position [[position]]; float2 p; };\n"
         "vertex VOut v(uint id [[vertex_id]]) {\n"

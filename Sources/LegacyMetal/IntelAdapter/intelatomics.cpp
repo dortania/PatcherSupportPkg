@@ -5005,15 +5005,19 @@ static unsigned flattenBranchChains(LLVMModuleRef module) {
     return rewrites;
 }
 
-// ---- blocks many branches reach (Ivy Bridge) -----------------------------------------------------------------------
-// The Ivy Bridge plugin's IGIL emitter writes only nested IF/ELSE/ENDIF: a block that several branches reach (an early
-// return from deep in nested ifs, a value merged from many arms) becomes an IGIL subroutine called from each path, and so
-// does all the code after it. In RetroArch's cleanEdge (three inlined sliceDist calls, each returning from many arms) the
-// paths multiply: 4068 CALLs and 5560 registers, minutes of compiling, and a pixel shader whose first draw hangs the GPU
-// (the driver's IGAccelRenderCommandEncoder::writePSState reads past its data, i89). LLVM's StructurizeCFG (AMDGPU's, in
-// the plugin's libLLVM) first rewrites such a function into single-entry single-exit regions steered by flow
-// predicates, after merging its returns into one. Only for functions with many conditional branches and a block more
-// than two branches reach. Tunable: INTEL_STRUCTURIZE_MIN (conditional branches before it runs, default 8).
+// ---- early exits from nested ifs (Ivy Bridge) ----------------------------------------------------------------------
+// The Ivy Bridge plugin's IGIL emitter writes only nested IF/ELSE/ENDIF. An edge that leaves an if somewhere other than
+// where its arms meet (an early return from deep in nested ifs) makes the block it reaches an IGIL subroutine called from
+// each path there, together with all the code after it, and the escapes in that code multiply the paths again. In
+// RetroArch's cleanEdge (three inlined sliceDist calls, each returning from many arms) that gave 4068 CALLs and 5560
+// registers, minutes of compiling, and a pixel shader whose first draw hangs the GPU (the driver's
+// IGAccelRenderCommandEncoder::writePSState reads past its data, i89). LLVM's StructurizeCFG (AMDGPU's, in the plugin's
+// libLLVM) first rewrites such functions into single-entry single-exit regions steered by flow predicates, after merging
+// their returns into one. Only where escapes nest deeply: some structurized functions fail in iCBE (vectorscale's and
+// crt-guest-advanced's, whose escapes the emitter handles; a vectorscale pass with 11 on one path, 31 CALLs), so milder
+// cases (i89's helper inlined 5 to 7 times) are left as they were. Measure: the most escaping edges on one path through
+// a function, a call counting its callee's most (the plugin inlines later); from INTEL_STRUCTURIZE_MIN (default 16, where
+// cleanEdge has 22) that function and its callees with escapes are rewritten, those without loops.
 
 extern "C" void *createUnifyFunctionExitNodesPass() asm("__ZN4llvm32createUnifyFunctionExitNodesPassEv");
 extern "C" void *createLowerSwitchPass() asm("__ZN4llvm21createLowerSwitchPassEv");
@@ -5021,11 +5025,162 @@ extern "C" void *createStructurizeCFGPass(bool skipUniformRegions) asm("__ZN4llv
 // legacy::FunctionPassManager::add(Pass *), which LLVMCreateFunctionPassManagerForModule's manager is
 extern "C" void functionPassManagerAdd(LLVMPassManagerRef passes, void *pass) asm("__ZN4llvm6legacy19FunctionPassManager3addEPNS_4PassE");
 
-static bool hasBlockReachedFromMany(LLVMValueRef f) {
-    for (const auto &[block, predecessors] : blockPredecessors(f))
-        if (predecessors.size() > 2) return true;
-    return false;
+namespace escapes {
+// A function's blocks by index, block 0 the entry; index `exit` is a virtual block after each block without successors.
+struct Graph {
+    std::vector<LLVMBasicBlockRef> blocks;
+    std::vector<std::vector<int>> successors, predecessors;
+    int exit = 0;
+};
+static Graph graphOf(LLVMValueRef f) {
+    Graph g;
+    std::map<LLVMBasicBlockRef, int> index;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+        index[bb] = (int)g.blocks.size();
+        g.blocks.push_back(bb);
+    }
+    g.exit = (int)g.blocks.size();
+    g.successors.resize(g.exit + 1);
+    g.predecessors.resize(g.exit + 1);
+    for (int i = 0; i < g.exit; i++) {
+        LLVMValueRef term = LLVMGetBasicBlockTerminator(g.blocks[i]);
+        unsigned n = term ? LLVMGetNumSuccessors(term) : 0;
+        for (unsigned k = 0; k < n; k++) g.successors[i].push_back(index[LLVMGetSuccessor(term, k)]);
+        if (!n) g.successors[i].push_back(g.exit);
+    }
+    for (int i = 0; i <= g.exit; i++)
+        for (int s : g.successors[i]) g.predecessors[s].push_back(i);
+    return g;
 }
+static std::vector<int> postOrder(const std::vector<std::vector<int>> &edges, int root) {
+    std::vector<int> order;
+    std::vector<char> seen(edges.size());
+    std::vector<std::pair<int, size_t>> stack{{root, 0}};
+    seen[root] = 1;
+    while (!stack.empty()) {
+        auto &[node, next] = stack.back();
+        if (next < edges[node].size()) {
+            int s = edges[node][next++];
+            if (!seen[s]) {
+                seen[s] = 1;
+                stack.push_back({s, 0});
+            }
+        } else {
+            order.push_back(node);
+            stack.pop_back();
+        }
+    }
+    return order;
+}
+// Immediate dominators over `edges` from `root` (Cooper, Harvey and Kennedy); -1 where `root` doesn't reach
+static std::vector<int> immediateDominators(const std::vector<std::vector<int>> &edges, const std::vector<std::vector<int>> &reverse,
+                                            int root) {
+    std::vector<int> order = postOrder(edges, root), rank(edges.size(), -1), idom(edges.size(), -1);
+    for (size_t i = 0; i < order.size(); i++) rank[order[i]] = (int)i;
+    idom[root] = root;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            if (*it == root) continue;
+            int candidate = -1;
+            for (int p : reverse[*it]) {
+                if (idom[p] < 0) continue;
+                if (candidate < 0) { candidate = p; continue; }
+                int a = candidate, b = p;
+                while (a != b) {
+                    while (rank[a] < rank[b]) a = idom[a];
+                    while (rank[b] < rank[a]) b = idom[b];
+                }
+                candidate = a;
+            }
+            if (candidate >= 0 && idom[*it] != candidate) {
+                idom[*it] = candidate;
+                changed = true;
+            }
+        }
+    }
+    return idom;
+}
+static bool dominates(const std::vector<int> &idom, int a, int b) {
+    for (;; b = idom[b]) {
+        if (a == b) return true;
+        if (b < 0 || idom[b] == b) return false;
+    }
+}
+// escaping[i][k]: block i's k-th successor edge leaves an if (a branch block dominating i) somewhere other than where its
+// arms meet (the branch block's immediate post-dominator)
+static std::vector<std::vector<char>> escapingEdges(const Graph &g, const std::vector<int> &idom, const std::vector<int> &ipdom) {
+    std::vector<std::vector<char>> escaping(g.exit);
+    for (int u = 0; u < g.exit; u++) {
+        escaping[u].assign(g.successors[u].size(), 0);
+        if (idom[u] < 0) continue;
+        for (size_t k = 0; k < g.successors[u].size(); k++) {
+            int v = g.successors[u][k];
+            if (v == g.exit) continue;
+            for (int b = u;; b = idom[b]) {
+                int merge = ipdom[b];
+                bool inRegion = g.successors[b].size() == 2 && merge >= 0 && u != merge && dominates(ipdom, merge, u);
+                bool leaves = v != merge && !(dominates(idom, b, v) && dominates(ipdom, merge, v));
+                if (inRegion && leaves) {
+                    escaping[u][k] = 1;
+                    break;
+                }
+                if (idom[b] == b) break;
+            }
+        }
+    }
+    return escaping;
+}
+struct Function {
+    bool hasEscapes = false, hasLoop = false;
+    unsigned most = 0;  // escaping edges on one path, callees' counted at their calls
+    std::vector<LLVMValueRef> callees;
+};
+using Functions = std::map<LLVMValueRef, Function>;
+static const Function &measure(LLVMValueRef f, Functions &functions) {
+    if (auto it = functions.find(f); it != functions.end()) return it->second;
+    functions[f];  // an entry before the callees' (a recursive call then counts 0)
+    Graph g = graphOf(f);
+    std::vector<int> idom = immediateDominators(g.successors, g.predecessors, 0);
+    std::vector<int> ipdom = immediateDominators(g.predecessors, g.successors, g.exit);
+    std::vector<std::vector<char>> escaping = escapingEdges(g, idom, ipdom);
+    std::vector<unsigned> callWeight(g.exit), best(g.exit + 1);
+    std::vector<LLVMValueRef> callees;
+    for (int i = 0; i < g.exit; i++)
+        for (LLVMValueRef inst = LLVMGetFirstInstruction(g.blocks[i]); inst; inst = LLVMGetNextInstruction(inst)) {
+            LLVMValueRef callee = LLVMIsACallInst(inst) ? LLVMGetCalledValue(inst) : nullptr;
+            if (!callee || !LLVMIsAFunction(callee) || LLVMIsDeclaration(callee) || callee == f) continue;
+            callWeight[i] += measure(callee, functions).most;
+            callees.push_back(callee);
+        }
+    bool hasEscapes = false, hasLoop = false;
+    for (int u : postOrder(g.successors, 0)) {  // successors before their block: the longest path from each block
+        if (u == g.exit) continue;
+        unsigned longest = 0;
+        for (size_t k = 0; k < g.successors[u].size(); k++) {
+            int v = g.successors[u][k];
+            if (v != g.exit && dominates(idom, v, u)) {  // back to a loop header
+                hasLoop = true;
+                continue;
+            }
+            hasEscapes |= escaping[u][k];
+            longest = std::max(longest, escaping[u][k] + best[v]);
+        }
+        best[u] = callWeight[u] + longest;
+    }
+    Function &stored = functions[f];
+    stored.hasEscapes = hasEscapes;
+    stored.hasLoop = hasLoop;
+    stored.most = best[0];
+    stored.callees = callees;
+    return stored;
+}
+static void markWithCallees(LLVMValueRef f, const Functions &functions, std::set<LLVMValueRef> &marked) {
+    if (!marked.insert(f).second) return;
+    for (LLVMValueRef callee : functions.at(f).callees) markWithCallees(callee, functions, marked);
+}
+}  // namespace escapes
+
 static LLVMPassManagerRef newStructurizingPasses(LLVMModuleRef module) {
     LLVMPassManagerRef passes = LLVMCreateFunctionPassManagerForModule(module);
     functionPassManagerAdd(passes, createUnifyFunctionExitNodesPass());  // StructurizeCFG leaves a function's top region as it is
@@ -5034,13 +5189,19 @@ static LLVMPassManagerRef newStructurizingPasses(LLVMModuleRef module) {
     LLVMInitializeFunctionPassManager(passes);
     return passes;
 }
-static unsigned structurizeBranchyFunctions(LLVMModuleRef module) {
+static unsigned structurizeNestedEscapes(LLVMModuleRef module) {
     if (disabled("INTEL_STRUCTURIZE_FIX")) return 0;
     const char *setting = getenv("INTEL_STRUCTURIZE_MIN");
-    unsigned minimum = setting ? (unsigned)atoi(setting) : 8, structurized = 0;
+    const unsigned minimum = setting ? (unsigned)atoi(setting) : 16;
+    escapes::Functions functions;
+    std::set<LLVMValueRef> marked;
+    for (LLVMValueRef f = LLVMGetFirstFunction(module); f; f = LLVMGetNextFunction(f))
+        if (LLVMGetFirstBasicBlock(f) && escapes::measure(f, functions).most >= minimum) escapes::markWithCallees(f, functions, marked);
+    unsigned structurized = 0;
     LLVMPassManagerRef passes = nullptr;
-    for (LLVMValueRef f = LLVMGetFirstFunction(module); f; f = LLVMGetNextFunction(f)) {
-        if (!LLVMGetFirstBasicBlock(f) || flatten::conditionalBranches(f) < minimum || !hasBlockReachedFromMany(f)) continue;
+    for (LLVMValueRef f : marked) {
+        const escapes::Function &measured = functions.at(f);
+        if (!measured.hasEscapes || measured.hasLoop) continue;
         if (!passes) passes = newStructurizingPasses(module);
         structurized += LLVMRunFunctionPassManager(passes, f) != 0;
     }
@@ -5890,7 +6051,7 @@ static const ModuleFix kModuleFixes[] = {
     {flattenBranchChains, "%u short branch(es) folded into selects"},
     {selectBufferIndices, "%u select(s) of pointers into one buffer turned into a selected index"},  // after flattenBranchChains, whose selects can pick pointers
     {volatileStaleReloads, "%u load(s) after a store through a pointer that may alias made volatile"},  // after the rewrites that add loads and stores
-    {structurizeBranchyFunctions, "%u function(s) with blocks many branches reach structurized", kIvyBridgeOnly},  // after the rewrites that change the control flow
+    {structurizeNestedEscapes, "%u function(s) with nested early exits structurized", kIvyBridgeOnly},  // after the rewrites that change the control flow
     {bitTestCompares, "%u compare(s) of a 0/1 value with 1 in a vertex/fragment module done as a compare with 0"},
     {expandRenderInt64, "%u 64-bit division(s) / variable shift(s) in a vertex/fragment function done on 32-bit halves"},
     {widenNarrowVectorCompares, "%u compare(s), select(s) and operation(s) on byte / halfword vectors in a vertex/fragment module done on 32-bit lanes"},
