@@ -7,6 +7,11 @@ Note password encryption required to pass Apple's notarization.
 import os
 import argparse
 import subprocess
+import tempfile
+
+from pathlib import Path
+
+from rewrap_dmg import TRIPLE_DES, rewrap
 
 UB_DIRECTORY:     str = "Universal-Binaries"
 DMG_NAME:         str = "Universal-Binaries.dmg"
@@ -26,6 +31,7 @@ class GenerateDiskImage:
         self._remove_ds_store()
         self._create_dmg()
         self._convert_dmg()
+        self._rewrap_dmg()
         if sign_dmg:
             self._sign_dmg()
         self._remove_tmp_dmg()
@@ -104,6 +110,16 @@ class GenerateDiskImage:
                 self._convert_dmg(raise_on_error=True)
             else:
                 raise Exception("Failed to convert DMG")
+
+
+    def _rewrap_dmg(self) -> None:
+        print("  - Rewrapping image keys")
+        image = Path(DMG_NAME).resolve()
+        with tempfile.TemporaryDirectory(prefix=".dmg-rewrap-", dir=image.parent) as directory:
+            output = Path(directory) / image.name
+            rewrap(image, output, DMG_PASSPHRASE.encode("utf-8"), TRIPLE_DES)
+            output.chmod(image.stat().st_mode)
+            os.replace(output, image)
 
 
     def _sign_dmg(self) -> None:
