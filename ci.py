@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from skl_mps import transform_build_input
+
 # Configurable options
 
 IDENTITY = "OpenCore Legacy Patcher Software Signing"
@@ -248,6 +250,15 @@ if __name__ == "__main__":
 
     for macho, magic in machos.items():
         thin_macho(macho, magic)
+
+    # Tahoe Skylake only. Run after normal input validation and before the
+    # normal packaging signature. Never change an input exempt from signing.
+    skl = (TARGET_DIR / "12.5-25/System/Library/Extensions"
+           / "AppleIntelSKLGraphicsMTLDriver.bundle/Contents/MacOS"
+           / "AppleIntelSKLGraphicsMTLDriver")
+    if skl not in machos_to_sign or skl.is_symlink():
+        raise RuntimeError("Expected the Skylake development input in this build")
+    skl.write_bytes(transform_build_input(skl.read_bytes()))
 
     for macho in machos_to_sign:
         sign_macho(macho)
