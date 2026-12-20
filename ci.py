@@ -58,7 +58,13 @@ UNUSED = [
 BUNDLED_3802_SERVICES = {"13.7.8-3802", "14.8.9-3802", "15.8.2-3802", "26.7.2-3802"}
 BUNDLED_DRIVERS = {
     "12.7.6-GCN":             {"AMDRadeonVADriver.bundle", "AMDRadeonVADriver2.bundle"},
-    "12.7.6":                 {"AMDRadeonX4000GLDriver.bundle", "AMDRadeonVADriver.bundle", "AMDRadeonVADriver2.bundle"},
+    "12.7.6": {
+        "AMDRadeonX4000GLDriver.bundle", "AMDRadeonVADriver.bundle", "AMDRadeonVADriver2.bundle",
+        "AppleIntelBDWGraphicsGLDriver.bundle", "AppleIntelBDWGraphicsVADriver.bundle", "AppleIntelBDWGraphicsVAME.bundle",
+    },
+    "12.7.6-31001":           {"AppleIntelBDWGraphicsMTLDriver.bundle"},
+    "12.7.6-31001-24":        {"AppleIntelBDWGraphicsMTLDriver.bundle"},
+    "12.7.6-31001-25":        {"AppleIntelBDWGraphicsMTLDriver.bundle"},
     "12.7.6-GCN-Extended-22": {"AMDMTLBronzeDriver.bundle", "AMDShared.bundle"},
     "12.7.6-GCN-Extended-23": {"AMDMTLBronzeDriver.bundle", "AMDShared.bundle"},
     "12.7.6-GCN-Extended-24": {"AMDMTLBronzeDriver.bundle"},
