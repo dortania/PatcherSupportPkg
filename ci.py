@@ -56,7 +56,12 @@ UNUSED = [
     "WebDriver-387.10.10.10.40.140/WebDriver-387.10.10.15.15.108.pkg",
 ]
 BUNDLED_3802_SERVICES = {"13.7.8-3802", "14.8.9-3802", "15.8.2-3802", "26.7.2-3802"}
-BUNDLED_3802_DRIVERS = {
+BUNDLED_DRIVERS = {
+    "12.7.6":                 {"AMDRadeonX4000GLDriver.bundle", "AMDRadeonVADriver.bundle", "AMDRadeonVADriver2.bundle"},
+    "12.7.6-GCN-Extended-22": {"AMDMTLBronzeDriver.bundle", "AMDShared.bundle"},
+    "12.7.6-GCN-Extended-23": {"AMDMTLBronzeDriver.bundle", "AMDShared.bundle"},
+    "12.7.6-GCN-Extended-24": {"AMDMTLBronzeDriver.bundle"},
+    "12.7.6-GCN-Extended-25": {"AMDMTLBronzeDriver.bundle"},
     "11.7.10-3802":       {"AppleIntelHD4000GraphicsMTLDriver.bundle"},
     "11.7.10-3802-21":    {"AppleIntelHD4000GraphicsMTLDriver.bundle"},
     "11.7.10-3802-24":    {"AppleIntelHD4000GraphicsMTLDriver.bundle"},
@@ -113,9 +118,9 @@ def get_machos(directory=TARGET_DIR):
     return dict(sorted(machos.items(), key=lambda item: item[0]))
 
 
-def bundle_3802_for_macho(file: Path) -> Path | None:
+def bundle_for_macho(file: Path) -> Path | None:
     payload = file.relative_to(TARGET_DIR).parts[0]
-    bundle_names = BUNDLED_3802_DRIVERS.get(payload, set())
+    bundle_names = BUNDLED_DRIVERS.get(payload, set())
     if payload in BUNDLED_3802_SERVICES:
         bundle_names = {"MTLCompilerService.xpc"}
     return next((parent for parent in file.parents if parent.name in bundle_names), None)
@@ -236,7 +241,7 @@ if __name__ == "__main__":
         valid, needs_signing = signing_sanity_checks(macho)
         all_valid &= valid
         if needs_signing:
-            bundle = bundle_3802_for_macho(macho)
+            bundle = bundle_for_macho(macho)
             if bundle is not None:
                 if bundle not in bundles_to_sign:
                     bundles_to_sign[bundle] = bundle_executable(bundle)
