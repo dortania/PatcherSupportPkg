@@ -231,7 +231,11 @@ def sign_macho(file: Path):
     """
 
     print(f"Signing: {file}")
-    subprocess.check_output(["codesign", "-f", "-s", IDENTITY, "--preserve-metadata=entitlements", "--generate-entitlement-der", file])
+    # driver side requires daemon identifier to be preserved
+    metadata = "entitlements"
+    if file == TARGET_DIR / "LegacyWiFi/Library/PrivilegedHelperTools/legacycoexd":
+        metadata += ",identifier"
+    subprocess.check_output(["codesign", "-f", "-s", IDENTITY, f"--preserve-metadata={metadata}", "--generate-entitlement-der", file])
 
 
 if __name__ == "__main__":
